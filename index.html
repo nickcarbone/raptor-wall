@@ -24,13 +24,14 @@ body{padding-bottom:54px}
 .notice-head{display:flex;align-items:center;gap:10px;justify-content:space-between}
 .notice-title{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
 .notice-actions{display:flex;gap:6px}
-#noticeBody{margin-top:8px;color:#bdbdbd}
+#noticeBody{margin-top:8px;color:#bdbdbd;word-break:break-word}
 #noticeBody a{color:var(--cyan)}
 
 .health{position:fixed;top:6px;right:6px;z-index:60;display:flex;align-items:center;gap:6px;
   background:#0d0d0d;border:1px solid var(--line2);padding:4px 8px;font-size:10px;
-  letter-spacing:.08em;text-transform:uppercase;color:#8a8a8a}
-.health .dot{width:6px;height:6px;border-radius:50%;background:var(--green)}
+  letter-spacing:.08em;text-transform:uppercase;color:#8a8a8a;max-width:60vw;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.health .dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:none}
 .health.warn .dot{background:var(--orange)}
 .health.bad .dot{background:var(--red)}
 .health.warn,.health.bad{color:#d8d8d8}
@@ -206,10 +207,10 @@ kbd{background:#222;border:1px solid var(--line);padding:1px 4px;font-family:inh
       <button class="close-btn" id="modalClose">&times;</button>
     </div>
     <div class="modal-sub">
-      Live list from ntvs.cx/matches/raptor, refreshed every 3 min. Each tile resolves its own
-      per-match embed token; tokens are re-issued automatically every few minutes.
-      Selections stay in this browser — use <strong>Export</strong> and commit the result to
-      <code>streams.json</code> to make them the default everywhere.
+      Live list from ntvs.cx/matches/raptor, refreshed every 3 min. Entries in
+      <code>streams.json</code> that carry an <code>embed</code> URL paint instantly; the rest
+      resolve a per-match token on demand. Use <strong>Export</strong> and commit the result
+      to make a selection permanent.
     </div>
     <div class="modal-tools">
       <input id="srcSearch" type="search" placeholder="filter by team, league, category…" autocomplete="off">
@@ -253,7 +254,7 @@ const PREFS_KEY   = 'raptorWallPrefs';
 const LIST_TTL    = 3 * 60 * 1000;
 const TOKEN_TTL   = 8 * 60 * 1000;
 const MAX_TILES   = 16;
-const CONCURRENCY = 4;
+const CONCURRENCY = 3;
 
 const CATEGORIES = ['American Football','Basketball','Football','Ice Hockey','Cricket',
   'Rugby','Tennis','Darts','24/7 Streams','Australian Football','Miscellaneous'];
@@ -268,7 +269,6 @@ const tokens  = new Map();
 const panels  = new Map();
 const busy    = new Set();
 let listAt    = 0;
-let proxyIdx  = Number(sessionStorage.getItem('raptorProxy') || 0);
 let activeKey = null;
 
 /* ============================ prefs ============================ */
@@ -288,33 +288,46 @@ function savePrefs(){
 }
 
 /* ============================ network ============================ */
-const PROXIES = [
+/* A body only counts if it actually contains what we came for — a proxy
+   error page is a failure, not a success. */
+const TRANSPORTS = [
+  u => 'https://proxy.corsfix.com/?' + u,
+  u => 'https://cors.eu.org/' + u,
   u => u,
   u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
   u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u),
   u => 'https://corsproxy.io/?url=' + encodeURIComponent(u)
 ];
 
-async function fetchText(url, timeout = 15000){
-  let lastErr = null;
-  for(let n = 0; n < PROXIES.length; n++){
-    const i = (proxyIdx + n) % PROXIES.length;
+const WATCH_ACCEPT = /"embedUrl"\s*:\s*"\\?\/embed\?t=|"originalStreamUrl"\s*:/;
+const LIST_ACCEPT  = /\/watch\/raptor\/ppv-\d+/;
+
+let goodTransport = Number(sessionStorage.getItem('raptorTransport') || 0);
+
+async function fetchValid(url, accept, timeout = 10000){
+  const order = TRANSPORTS.map((_, i) => (goodTransport + i) % TRANSPORTS.length);
+  const fails = [];
+  for(const idx of order){
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeout);
     try{
-      const res = await fetch(PROXIES[i](url), { signal: ctl.signal, cache:'no-store' });
+      const res = await fetch(TRANSPORTS[idx](url), {
+        signal: ctl.signal, cache: 'no-store', credentials: 'omit',
+        referrerPolicy: 'no-referrer'
+      });
       clearTimeout(timer);
-      if(!res.ok) throw new Error('HTTP ' + res.status);
+      if(!res.ok){ fails.push('t' + idx + ':' + res.status); continue; }
       const txt = await res.text();
-      if(!txt || txt.length < 300) throw new Error('empty body');
-      proxyIdx = i; sessionStorage.setItem('raptorProxy', String(i));
+      if(!accept.test(txt)){ fails.push('t' + idx + ':rejected(' + txt.length + 'b)'); continue; }
+      goodTransport = idx;
+      sessionStorage.setItem('raptorTransport', String(idx));
       return txt;
     }catch(err){
       clearTimeout(timer);
-      lastErr = err;
+      fails.push('t' + idx + ':' + (err.name === 'AbortError' ? 'timeout' : 'net'));
     }
   }
-  throw lastErr || new Error('all transports failed');
+  throw new Error(fails.join(' '));
 }
 
 /* ============================ list ============================ */
@@ -330,7 +343,7 @@ function cleanTitle(raw){
 async function loadList(){
   if(Date.now() - listAt < LIST_TTL && matches.size) return;
   try{
-    const html = await fetchText(LIST_URL);
+    const html = await fetchValid(LIST_URL, LIST_ACCEPT);
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const seen = new Set();
     doc.querySelectorAll('a[href*="/watch/"]').forEach(a => {
@@ -345,8 +358,12 @@ async function loadList(){
       const catNode = a.querySelector('[class*="categ"],[class*="sport"]');
       const category = catNode ? catNode.textContent.trim() : '';
       const prev = matches.get(id);
-      matches.set(id, { id, title: prev ? prev.title : title,
-        category: prev && prev.category ? prev.category : category, live });
+      matches.set(id, {
+        id,
+        title: prev ? prev.title : title,
+        category: prev && prev.category ? prev.category : category,
+        live
+      });
     });
     listAt = Date.now();
     renderModal();
@@ -355,9 +372,9 @@ async function loadList(){
     syncGrid();
     setHealth();
   }catch(err){
-    setHealth('list failed: ' + err.message, 'bad');
-    showNotice('Could not read the live list', err.message +
-      ' — tiles from streams.json and your saved selection keep working.');
+    setHealth('list: ' + err.message.slice(0, 60), 'bad');
+    showNotice('Could not read the live list',
+      err.message + ' — tiles from streams.json and your saved selection keep working.');
   }
 }
 
@@ -382,12 +399,12 @@ async function loadSeeds(){
       if(!id) continue;
       matches.set(id, { id, title: s.title || id, category: s.category || '',
         live: s.live !== false });
+      if(s.embed) tokens.set(id, { url: s.embed, ts: Date.now() });
       if(!prefs.seeded && !prefs.ids.includes(id)) prefs.ids.push(id);
     }
     prefs.seeded = true;
     savePrefs();
-    syncGrid();
-    if(prefs.ids.length) resolveMany(prefs.ids.filter(k => !prefs.hidden[k]));
+    renderModal();
   }catch(e){}
 }
 
@@ -398,9 +415,9 @@ async function resolveEmbed(id, force = false){
   if(busy.has(id)) return cur ? cur.url : null;
   busy.add(id);
   const panel = panels.get(id);
-  if(panel && !cur) panel.classList.add('resolving');
+  if(panel) panel.classList.add('resolving');
   try{
-    const html = await fetchText(WATCH_URL(id));
+    const html = await fetchValid(WATCH_URL(id), WATCH_ACCEPT);
     let url = null;
     const tok = html.match(/"embedUrl"\s*:\s*"\\?\/embed\?t=([^"\\]+)/);
     if(tok) url = EMBED_URL(tok[1]);
@@ -408,7 +425,7 @@ async function resolveEmbed(id, force = false){
       const direct = html.match(/"originalStreamUrl"\s*:\s*"([^"]+)"/);
       if(direct) url = direct[1].replace(/\\\//g, '/');
     }
-    if(!url) throw new Error('no source in page');
+    if(!url) throw new Error('page had no source');
 
     const t = html.match(/<title>([^<]+)<\/title>/i);
     if(t){
@@ -440,12 +457,12 @@ async function resolveEmbed(id, force = false){
     if(p){
       const tries = (Number(p.dataset.tries) || 0) + 1;
       p.dataset.tries = String(tries);
-      if(tries > 2){
-        p.classList.add('ended');
-        p.querySelector('.paused-badge').textContent = 'no source — reload';
-      }
+      p.classList.remove('resolving');
+      p.querySelector('.paused-badge').textContent =
+        tries > 2 ? 'no source — reload' : 'retrying…';
+      if(tries > 2) p.classList.add('ended');
     }
-    setHealth('token failed for ' + id, 'warn');
+    setHealth(id + ': ' + err.message.slice(0, 48), 'warn');
     return null;
   }finally{
     busy.delete(id);
@@ -486,6 +503,12 @@ function buildPanel(id){
       <button class="panel-action-btn" data-act="full" title="Fullscreen">&#9974;</button>
       <button class="panel-action-btn" data-act="hide" title="Hide">&times;</button>
     </div>`;
+
+  const preset = tokens.get(id);
+  if(preset){
+    panel.querySelector('iframe').setAttribute('src', preset.url);
+    panel.classList.remove('resolving');
+  }
 
   panel.addEventListener('click', e => {
     const act = e.target.dataset && e.target.dataset.act;
@@ -654,7 +677,7 @@ function showNotice(title, body){
 }
 el('noticeClose').addEventListener('click', () => el('notice').classList.remove('visible'));
 el('noticeCopy').addEventListener('click', () => {
-  navigator.clipboard.writeText(noticeCopy).then(() => toast('copied'));
+  if(copyText(noticeCopy)) toast('copied');
 });
 
 let toastTimer;
@@ -664,6 +687,30 @@ function toast(msg){
   t.classList.add('visible');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('visible'), 1600);
+}
+
+/* ============================ clipboard ============================ */
+/* execCommand first: no permission prompt, works from file://, and keeps
+   uBlock's ClickFix detector quiet. */
+function copyText(text){
+  try{
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:-1000px;left:-1000px;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if(ok) return true;
+  }catch(e){}
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).catch(() => toast('copy failed'));
+    return true;
+  }
+  toast('copy failed');
+  return false;
 }
 
 /* ============================ lightbox ============================ */
@@ -719,10 +766,11 @@ el('clearBtn').addEventListener('click', () => {
 el('exportBtn').addEventListener('click', () => {
   const data = prefs.ids.map(id => {
     const m = matches.get(id) || {};
-    return { id, title: m.title || id, category: m.category || '', url: WATCH_URL(id) };
+    const t = tokens.get(id);
+    return { id, title: m.title || id, category: m.category || '',
+      url: WATCH_URL(id), embed: t ? t.url : undefined };
   });
-  navigator.clipboard.writeText(JSON.stringify(data, null, 2))
-    .then(() => toast('selection copied — paste into streams.json'));
+  if(copyText(JSON.stringify(data, null, 2))) toast('copied — paste into streams.json');
 });
 
 el('labelsBtn').addEventListener('click', () => toggleLabels());
@@ -827,15 +875,15 @@ setInterval(() => {
 window.addEventListener('focus', () => loadList());
 
 /* ============================ boot ============================ */
-function boot(){
+async function boot(){
   document.body.classList.toggle('labels-on', prefs.labels);
   el('labelsBtn').classList.toggle('on', prefs.labels);
   el('catFilter').value = prefs.filter;
   markGridButtons();
   if(prefs.chrome) el('footer').classList.add('hidden');
 
+  await loadSeeds();
   syncGrid();
-  loadSeeds();
   loadList();
 }
 boot();
