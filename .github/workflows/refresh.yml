@@ -1,0 +1,17 @@
+name: refresh tokens
+on:
+  schedule: [{ cron: '*/30 * * * *' }]
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/resolve.mjs
+      - run: |
+          git config user.name  "token-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add streams.json
+          git diff --staged --quiet || git commit -m "refresh embed tokens"
+          git push
