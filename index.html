@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Raptor Wall</title>
+<meta name="description" content="Wall of live NTVS raptor streams">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#000;--fg:#fff;--panel:#0a0a0a;--line:#333;--line2:#1a1a1a;
+  --accent:#bf5af2;--cyan:#00d9ff;--yellow:#ffd60a;
+  --green:#30d158;--orange:#ff9f0a;--red:#ff453a;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--bg);color:var(--fg);font-family:'JetBrains Mono',monospace}
+body{padding-bottom:54px}
+
+.notice{display:none;border:1px solid var(--line);border-left:3px solid var(--accent);
+  background:#0d0d0d;margin:6px;padding:10px 12px;font-size:11px;line-height:1.6}
+.notice.visible{display:block}
+.notice-head{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.notice-title{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+.notice-actions{display:flex;gap:6px}
+#noticeBody{margin-top:8px;color:#bdbdbd}
+#noticeBody a{color:var(--cyan)}
+
+.health{position:fixed;top:6px;right:6px;z-index:60;display:flex;align-items:center;gap:6px;
+  background:#0d0d0d;border:1px solid var(--line2);padding:4px 8px;font-size:10px;
+  letter-spacing:.08em;text-transform:uppercase;color:#8a8a8a}
+.health .dot{width:6px;height:6px;border-radius:50%;background:var(--green)}
+.health.warn .dot{background:var(--orange)}
+.health.bad .dot{background:var(--red)}
+.health.warn,.health.bad{color:#d8d8d8}
+
+.grid{display:grid;gap:2px;padding:2px;min-height:calc(100vh - 60px);align-content:start}
+.grid.compact{grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
+.grid.medium{grid-template-columns:repeat(auto-fill,minmax(400px,1fr))}
+.grid.large{grid-template-columns:repeat(auto-fill,minmax(550px,1fr))}
+@media(max-width:1400px){.grid.medium{grid-template-columns:repeat(auto-fill,minmax(350px,1fr))}}
+@media(max-width:1000px){.grid.compact{grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
+  .grid.medium{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}}
+@media(max-width:600px){.grid{grid-template-columns:1fr!important}}
+
+.panel{position:relative;aspect-ratio:16/9;overflow:hidden;background:var(--panel);
+  border:1px solid var(--line2);cursor:grab}
+.panel.dragging{opacity:.4}
+.panel.drag-over{outline:2px solid var(--yellow);outline-offset:-2px}
+.panel.active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 0 18px -4px var(--accent)}
+.panel iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
+.panel-overlay{position:absolute;inset:0;z-index:2;background:transparent}
+.panel.playing .panel-overlay{pointer-events:none}
+.panel.dragging .panel-overlay{pointer-events:auto}
+
+.source-label{position:absolute;top:0;left:0;right:0;z-index:3;display:none;
+  gap:6px;align-items:center;padding:4px 8px;font-size:10px;letter-spacing:.06em;
+  text-transform:uppercase;background:linear-gradient(180deg,rgba(0,0,0,.92),rgba(0,0,0,0));
+  pointer-events:none;text-shadow:0 1px 2px #000}
+body.labels-on .source-label{display:flex}
+.source-label .txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.source-label .lang{color:var(--accent);flex:none}
+
+.favorite-star{position:absolute;top:2px;right:4px;z-index:4;background:none;border:0;
+  color:#555;font-size:15px;line-height:1;cursor:pointer;padding:2px 4px;opacity:0;transition:.15s}
+.panel:hover .favorite-star,.panel.favorite .favorite-star{opacity:1}
+.panel.favorite .favorite-star{color:var(--yellow)}
+
+.panel-actions{position:absolute;bottom:0;left:0;right:0;z-index:4;display:flex;gap:2px;
+  justify-content:flex-end;padding:4px;opacity:0;transition:.15s;
+  background:linear-gradient(0deg,rgba(0,0,0,.9),rgba(0,0,0,0))}
+.panel:hover .panel-actions,.panel.active .panel-actions{opacity:1}
+.panel-action-btn{background:rgba(20,20,20,.85);border:1px solid var(--line);color:#cfcfcf;
+  font-family:inherit;font-size:11px;line-height:1;padding:4px 6px;cursor:pointer}
+.panel-action-btn:hover{color:#000;background:var(--cyan);border-color:var(--cyan)}
+
+.paused-badge{position:absolute;inset:0;z-index:1;display:none;align-items:center;
+  justify-content:center;font-size:10px;letter-spacing:.2em;text-transform:uppercase;
+  color:#7a7a7a;background:#070707;text-align:center;padding:10px}
+.panel.resolving .paused-badge{display:flex}
+.panel.ended{border-color:#3a2a2a}
+.panel.ended .paused-badge{display:flex;color:var(--orange)}
+
+.empty-state{display:none;padding:80px 20px;text-align:center}
+.empty-state.visible{display:block}
+.empty-title{font-size:13px;letter-spacing:.2em;text-transform:uppercase;color:#666;margin-bottom:10px}
+.empty-subtitle{font-size:11px;color:#444;line-height:1.8}
+
+.footer{position:fixed;bottom:0;left:0;right:0;z-index:60;display:flex;align-items:center;
+  justify-content:space-between;gap:8px;padding:6px 8px;background:rgba(0,0,0,.94);
+  border-top:1px solid var(--line2);font-size:10px;letter-spacing:.06em;text-transform:uppercase}
+.footer.hidden{transform:translateY(100%)}
+.footer-left,.footer-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.footer-left{color:#5a5a5a}
+.footer-btn{background:none;border:1px solid var(--line);color:#9a9a9a;font-family:inherit;
+  font-size:10px;letter-spacing:.06em;text-transform:uppercase;padding:4px 7px;cursor:pointer}
+.footer-btn:hover{color:var(--cyan);border-color:var(--cyan)}
+.footer-btn.on{color:var(--accent);border-color:var(--accent)}
+.footer select{background:#111;color:#9a9a9a;border:1px solid var(--line);font-family:inherit;
+  font-size:10px;padding:3px 4px;text-transform:uppercase}
+.grid-size-controls{display:flex;gap:2px}
+.grid-size-btn{background:none;border:1px solid var(--line);color:#7a7a7a;font-family:inherit;
+  font-size:10px;padding:4px 6px;cursor:pointer;line-height:1}
+.grid-size-btn.active{color:var(--accent);border-color:var(--accent)}
+.footer-toggle{position:fixed;bottom:0;left:50%;transform:translateX(-50%);z-index:61;
+  background:rgba(0,0,0,.9);border:1px solid var(--line2);border-bottom:0;color:#666;
+  font-family:inherit;font-size:9px;padding:2px 12px;cursor:pointer}
+.footer-toggle:hover{color:var(--cyan)}
+
+.modal{position:fixed;inset:0;z-index:100;display:none;background:rgba(0,0,0,.86);
+  padding:40px 16px;overflow:auto}
+.modal.active{display:block}
+.modal-content{max-width:760px;margin:0 auto;background:#0a0a0a;border:1px solid var(--line)}
+.modal-header{display:flex;align-items:center;justify-content:space-between;
+  padding:10px 12px;border-bottom:1px solid var(--line2)}
+.modal-title{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent)}
+.close-btn{background:none;border:0;color:#888;font-size:16px;cursor:pointer;line-height:1}
+.close-btn:hover{color:var(--red)}
+.modal-sub{padding:8px 12px;font-size:10px;color:#666;line-height:1.7;border-bottom:1px solid var(--line2)}
+.modal-tools{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line2)}
+.modal-tools input{flex:1;background:#111;border:1px solid var(--line);color:#eee;
+  font-family:inherit;font-size:11px;padding:5px 7px}
+.src-group{padding:8px 12px 2px;font-size:10px;letter-spacing:.16em;text-transform:uppercase;
+  color:var(--accent)}
+.src-row{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid #141414}
+.src-row:hover{background:#101010}
+.src-name{flex:1;font-size:11px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.src-meta{font-size:9px;color:#555;text-transform:uppercase;letter-spacing:.08em;flex:none}
+.src-meta.bad{color:var(--red)}
+.src-actions{display:flex;gap:4px;flex:none}
+.mini-btn{background:none;border:1px solid var(--line);color:#888;font-family:inherit;
+  font-size:10px;padding:3px 7px;cursor:pointer;text-transform:uppercase;letter-spacing:.06em}
+.mini-btn:hover{color:var(--cyan);border-color:var(--cyan)}
+.mini-btn.fav-on{color:var(--yellow);border-color:var(--yellow)}
+
+.toast{position:fixed;bottom:64px;left:50%;transform:translateX(-50%) translateY(10px);
+  z-index:120;background:#0a0a0a;border:1px solid var(--accent);padding:7px 14px;
+  font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#eee;
+  opacity:0;pointer-events:none;transition:.2s}
+.toast.visible{opacity:1;transform:translateX(-50%) translateY(0)}
+
+.lightbox{position:fixed;inset:0;z-index:110;display:none;background:#000;padding:36px 12px 12px}
+.lightbox.active{display:block}
+.lightbox-content{position:relative;width:100%;height:100%;background:#000}
+.lightbox-title{position:absolute;top:-30px;left:0;font-size:11px;letter-spacing:.12em;
+  text-transform:uppercase;color:#999}
+.lightbox-close{position:absolute;top:-32px;right:0;background:none;border:0;color:#888;
+  font-size:18px;cursor:pointer}
+#lightboxFrame{width:100%;height:100%;border:1px solid var(--line);background:#000}
+
+.shortcuts-help{position:fixed;bottom:64px;right:8px;z-index:90;display:none;
+  background:#0a0a0a;border:1px solid var(--line);padding:10px 12px;font-size:10px;
+  line-height:1.9;color:#8a8a8a;max-width:260px}
+.shortcuts-help.visible{display:block}
+.shortcuts-help-title{color:var(--accent);letter-spacing:.14em;text-transform:uppercase;margin-bottom:6px}
+kbd{background:#222;border:1px solid var(--line);padding:1px 4px;font-family:inherit;font-size:9px;color:#ddd}
+</style>
+</head>
+<body class="labels-on">
+
+<div id="notice" class="notice">
+  <div class="notice-head">
+    <span class="notice-title" id="noticeTitle">Notice</span>
+    <span class="notice-actions"><button class="mini-btn" id="noticeCopy">Copy</button>
+    <button class="mini-btn" id="noticeClose">Dismiss</button></span>
+  </div>
+  <div id="noticeBody"></div>
+</div>
+
+<div id="health" class="health"><span class="dot"></span><span id="healthText">booting</span></div>
+
+<div id="gridContainer" class="grid medium"></div>
+
+<div id="emptyState" class="empty-state">
+  <div class="empty-title">No streams on the wall</div>
+  <div class="empty-subtitle">Open <strong>Streams</strong> in the footer and add live matches,<br>
+  press <kbd>a</kbd> to auto-fill with whatever is live right now,<br>
+  or commit ids to <code>streams.json</code> for a permanent default.</div>
+</div>
+
+<div id="footer" class="footer">
+  <div class="footer-left">
+    <span>ntvs / raptor</span>
+    <span id="tileCount">0 tiles</span>
+    <button class="footer-btn" id="refreshBtn" title="Re-resolve every stream">Refresh</button>
+  </div>
+  <div class="footer-right">
+    <select id="catFilter" title="Category filter"><option value="all">all categories</option></select>
+    <button class="footer-btn" id="labelsBtn" title="Toggle labels (L)">Labels</button>
+    <div class="grid-size-controls">
+      <button class="grid-size-btn" data-size="compact" title="Compact">S</button>
+      <button class="grid-size-btn" data-size="medium" title="Medium">M</button>
+      <button class="grid-size-btn" data-size="large" title="Large">L</button>
+    </div>
+    <button class="footer-btn" id="helpBtn" title="Shortcuts (?)">?</button>
+    <button class="footer-btn" id="sourcesBtn" title="Pick streams">Streams</button>
+  </div>
+</div>
+<button id="footerToggle" class="footer-toggle" title="Hide footer">v</button>
+
+<div id="streamsModal" class="modal">
+  <div class="modal-content">
+    <div class="modal-header">
+      <span class="modal-title">Raptor streams</span>
+      <button class="close-btn" id="modalClose">&times;</button>
+    </div>
+    <div class="modal-sub">
+      Live list from ntvs.cx/matches/raptor, refreshed every 3 min. Each tile resolves its own
+      per-match embed token; tokens are re-issued automatically every few minutes.
+      Selections stay in this browser — use <strong>Export</strong> and commit the result to
+      <code>streams.json</code> to make them the default everywhere.
+    </div>
+    <div class="modal-tools">
+      <input id="srcSearch" type="search" placeholder="filter by team, league, category…" autocomplete="off">
+      <button class="mini-btn" id="addLiveBtn">Add live</button>
+      <button class="mini-btn" id="clearBtn">Clear</button>
+      <button class="mini-btn" id="exportBtn">Export</button>
+    </div>
+    <div id="sourcesList"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<div id="lightbox" class="lightbox">
+  <div class="lightbox-content">
+    <span class="lightbox-title" id="lightboxTitle"></span>
+    <button class="lightbox-close" id="lightboxClose">&times;</button>
+    <iframe id="lightboxFrame" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+  </div>
+</div>
+
+<div id="shortcutsHelp" class="shortcuts-help">
+  <div class="shortcuts-help-title">Shortcuts</div>
+  <div><kbd>a</kbd> add all live · <kbd>l</kbd> labels</div>
+  <div><kbd>f</kbd> fullscreen tile · <kbd>h</kbd> hide tile · <kbd>r</kbd> reload</div>
+  <div><kbd>1</kbd>–<kbd>9</kbd> focus tile · <kbd>arrows</kbd> move focus</div>
+  <div><kbd>space</kbd> activate/play</div>
+  <div><kbd>ctrl</kbd>+<kbd>s</kbd> hide chrome · <kbd>esc</kbd> close</div>
+</div>
+
+<script>
+'use strict';
+
+/* ============================ config ============================ */
+const SERVER      = 'raptor';
+const LIST_URL    = 'https://ntvs.cx/matches/' + SERVER;
+const WATCH_URL   = id => 'https://ntvs.cx/watch/' + SERVER + '/' + id;
+const EMBED_URL   = tok => 'https://ntvs.cx/embed?t=' + tok;
+const SEED_URL    = './streams.json';
+const PREFS_KEY   = 'raptorWallPrefs';
+const LIST_TTL    = 3 * 60 * 1000;
+const TOKEN_TTL   = 8 * 60 * 1000;
+const MAX_TILES   = 16;
+const CONCURRENCY = 4;
+
+const CATEGORIES = ['American Football','Basketball','Football','Ice Hockey','Cricket',
+  'Rugby','Tennis','Darts','24/7 Streams','Australian Football','Miscellaneous'];
+
+/* ============================ state ============================ */
+const el = id => document.getElementById(id);
+const grid = el('gridContainer');
+
+let prefs     = loadPrefs();
+const matches = new Map();
+const tokens  = new Map();
+const panels  = new Map();
+const busy    = new Set();
+let listAt    = 0;
+let proxyIdx  = Number(sessionStorage.getItem('raptorProxy') || 0);
+let activeKey = null;
+
+/* ============================ prefs ============================ */
+function defaultPrefs(){
+  return { v:1, ids:[], fav:{}, hidden:{}, grid:'medium', labels:true,
+           filter:'all', maxTiles:6, auto:true, chrome:false, seeded:false };
+}
+function loadPrefs(){
+  try{
+    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null');
+    if(raw && raw.v === 1) return Object.assign(defaultPrefs(), raw);
+  }catch(e){}
+  return defaultPrefs();
+}
+function savePrefs(){
+  try{ localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); }catch(e){}
+}
+
+/* ============================ network ============================ */
+const PROXIES = [
+  u => u,
+  u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+  u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u),
+  u => 'https://corsproxy.io/?url=' + encodeURIComponent(u)
+];
+
+async function fetchText(url, timeout = 15000){
+  let lastErr = null;
+  for(let n = 0; n < PROXIES.length; n++){
+    const i = (proxyIdx + n) % PROXIES.length;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeout);
+    try{
+      const res = await fetch(PROXIES[i](url), { signal: ctl.signal, cache:'no-store' });
+      clearTimeout(timer);
+      if(!res.ok) throw new Error('HTTP ' + res.status);
+      const txt = await res.text();
+      if(!txt || txt.length < 300) throw new Error('empty body');
+      proxyIdx = i; sessionStorage.setItem('raptorProxy', String(i));
+      return txt;
+    }catch(err){
+      clearTimeout(timer);
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('all transports failed');
+}
+
+/* ============================ list ============================ */
+function cleanTitle(raw){
+  let t = String(raw || '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/^live\s*/i, '').replace(/\s*\d+$/, '');
+  for(const c of CATEGORIES){
+    if(t.toLowerCase().endsWith(c.toLowerCase())) t = t.slice(0, -c.length).trim();
+  }
+  return t || 'stream';
+}
+
+async function loadList(){
+  if(Date.now() - listAt < LIST_TTL && matches.size) return;
+  try{
+    const html = await fetchText(LIST_URL);
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const seen = new Set();
+    doc.querySelectorAll('a[href*="/watch/"]').forEach(a => {
+      const id = (a.getAttribute('href').match(/ppv-\d+/) || [])[0];
+      if(!id || seen.has(id)) return;
+      seen.add(id);
+      const card = a.closest('[class]') || a;
+      const node = a.querySelector('[class*="title"],[class*="name"],h3,h4,b,strong');
+      const title = cleanTitle(node ? node.textContent : a.textContent);
+      const cls = (card.className || '') + ' ' + (a.className || '');
+      const live = /live/i.test(cls) || !!a.querySelector('[class*="live"],[class*="dot"]');
+      const catNode = a.querySelector('[class*="categ"],[class*="sport"]');
+      const category = catNode ? catNode.textContent.trim() : '';
+      const prev = matches.get(id);
+      matches.set(id, { id, title: prev ? prev.title : title,
+        category: prev && prev.category ? prev.category : category, live });
+    });
+    listAt = Date.now();
+    renderModal();
+    renderFilterOptions();
+    if(prefs.auto) autoFill();
+    syncGrid();
+    setHealth();
+  }catch(err){
+    setHealth('list failed: ' + err.message, 'bad');
+    showNotice('Could not read the live list', err.message +
+      ' — tiles from streams.json and your saved selection keep working.');
+  }
+}
+
+function autoFill(){
+  const live = [...matches.values()].filter(m => m.live).slice(0, prefs.maxTiles);
+  for(const m of live){
+    if(prefs.ids.length >= prefs.maxTiles) break;
+    if(!prefs.ids.includes(m.id)) prefs.ids.push(m.id);
+  }
+  savePrefs();
+}
+
+/* ============================ seeds ============================ */
+async function loadSeeds(){
+  try{
+    const res = await fetch(SEED_URL, { cache:'no-store' });
+    if(!res.ok) return;
+    const arr = await res.json();
+    if(!Array.isArray(arr)) return;
+    for(const s of arr){
+      const id = s.id || (String(s.url || '').match(/ppv-\d+/) || [])[0];
+      if(!id) continue;
+      matches.set(id, { id, title: s.title || id, category: s.category || '',
+        live: s.live !== false });
+      if(!prefs.seeded && !prefs.ids.includes(id)) prefs.ids.push(id);
+    }
+    prefs.seeded = true;
+    savePrefs();
+    syncGrid();
+    if(prefs.ids.length) resolveMany(prefs.ids.filter(k => !prefs.hidden[k]));
+  }catch(e){}
+}
+
+/* ============================ tokens ============================ */
+async function resolveEmbed(id, force = false){
+  const cur = tokens.get(id);
+  if(!force && cur && Date.now() - cur.ts < TOKEN_TTL) return cur.url;
+  if(busy.has(id)) return cur ? cur.url : null;
+  busy.add(id);
+  const panel = panels.get(id);
+  if(panel && !cur) panel.classList.add('resolving');
+  try{
+    const html = await fetchText(WATCH_URL(id));
+    let url = null;
+    const tok = html.match(/"embedUrl"\s*:\s*"\\?\/embed\?t=([^"\\]+)/);
+    if(tok) url = EMBED_URL(tok[1]);
+    if(!url){
+      const direct = html.match(/"originalStreamUrl"\s*:\s*"([^"]+)"/);
+      if(direct) url = direct[1].replace(/\\\//g, '/');
+    }
+    if(!url) throw new Error('no source in page');
+
+    const t = html.match(/<title>([^<]+)<\/title>/i);
+    if(t){
+      const title = cleanTitle(t[1].replace(/\s*[-|]\s*Watch.*$/i, ''));
+      const rec = matches.get(id) || { id, title, category:'', live:true };
+      rec.title = title;
+      matches.set(id, rec);
+    }
+    const cat = html.match(/"category"\s*:\s*"([^"]+)"/);
+    if(cat){
+      const rec = matches.get(id) || { id, title:id, category:'', live:true };
+      rec.category = cat[1];
+      matches.set(id, rec);
+    }
+
+    tokens.set(id, { url, ts: Date.now() });
+    const p = panels.get(id);
+    if(p){
+      const frame = p.querySelector('iframe');
+      if(frame && frame.getAttribute('src') !== url) frame.setAttribute('src', url);
+      p.classList.remove('resolving', 'ended');
+      p.dataset.tries = '0';
+    }
+    renderModal();
+    setHealth();
+    return url;
+  }catch(err){
+    const p = panels.get(id);
+    if(p){
+      const tries = (Number(p.dataset.tries) || 0) + 1;
+      p.dataset.tries = String(tries);
+      if(tries > 2){
+        p.classList.add('ended');
+        p.querySelector('.paused-badge').textContent = 'no source — reload';
+      }
+    }
+    setHealth('token failed for ' + id, 'warn');
+    return null;
+  }finally{
+    busy.delete(id);
+  }
+}
+
+async function resolveMany(ids, force){
+  const queue = ids.slice();
+  const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
+    while(queue.length){
+      const id = queue.shift();
+      await resolveEmbed(id, force);
+    }
+  });
+  await Promise.all(workers);
+}
+
+/* ============================ panels ============================ */
+function buildPanel(id){
+  const rec = matches.get(id) || { id, title:id, category:'', live:false };
+  const panel = document.createElement('div');
+  panel.className = 'panel resolving';
+  panel.dataset.key = id;
+  panel.draggable = true;
+  panel.innerHTML = `
+    <div class="paused-badge">resolving</div>
+    <iframe allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+            allowfullscreen loading="lazy" referrerpolicy="no-referrer-when-downgrade"
+            title="${escapeAttr(rec.title)}"></iframe>
+    <div class="panel-overlay" title="Click to activate · drag to reorder"></div>
+    <div class="source-label"><span class="lang">${escapeHtml(rec.category || 'live')}</span>
+      <span class="txt">${escapeHtml(rec.title)}</span></div>
+    <button class="favorite-star" title="Favourite">&#9733;</button>
+    <div class="panel-actions">
+      <button class="panel-action-btn" data-act="grab" title="Drag / re-activate overlay">&#8942;&#8942;</button>
+      <button class="panel-action-btn" data-act="reload" title="Reload stream">&#8635;</button>
+      <button class="panel-action-btn" data-act="open" title="Open on ntvs.cx">&#8599;</button>
+      <button class="panel-action-btn" data-act="full" title="Fullscreen">&#9974;</button>
+      <button class="panel-action-btn" data-act="hide" title="Hide">&times;</button>
+    </div>`;
+
+  panel.addEventListener('click', e => {
+    const act = e.target.dataset && e.target.dataset.act;
+    if(act){
+      e.stopPropagation();
+      if(act === 'grab') panel.classList.toggle('playing');
+      if(act === 'reload'){ tokens.delete(id); resolveEmbed(id, true); }
+      if(act === 'open') window.open(WATCH_URL(id), '_blank', 'noopener');
+      if(act === 'full') openLightbox(id);
+      if(act === 'hide') hideKey(id);
+      return;
+    }
+    if(e.target.classList.contains('favorite-star')){
+      prefs.fav[id] = !prefs.fav[id];
+      panel.classList.toggle('favorite', prefs.fav[id]);
+      savePrefs();
+      return;
+    }
+    setActive(id);
+  });
+
+  panel.querySelector('.panel-overlay').addEventListener('click', () => {
+    setActive(id);
+    panel.classList.add('playing');
+  });
+
+  panel.addEventListener('dragstart', e => {
+    e.dataTransfer.setData('text/plain', id);
+    e.dataTransfer.effectAllowed = 'move';
+    panel.classList.add('dragging');
+  });
+  panel.addEventListener('dragend', () => {
+    panel.classList.remove('dragging');
+    [...grid.children].forEach(c => c.classList.remove('drag-over'));
+  });
+  panel.addEventListener('dragover', e => { e.preventDefault(); panel.classList.add('drag-over'); });
+  panel.addEventListener('dragleave', () => panel.classList.remove('drag-over'));
+  panel.addEventListener('drop', e => {
+    e.preventDefault();
+    const from = e.dataTransfer.getData('text/plain');
+    if(!from || from === id) return;
+    prefs.ids = prefs.ids.filter(k => k !== from);
+    prefs.ids.splice(prefs.ids.indexOf(id), 0, from);
+    savePrefs();
+    syncGrid();
+  });
+
+  if(prefs.fav[id]) panel.classList.add('favorite');
+  return panel;
+}
+
+function setActive(id){
+  activeKey = id;
+  panels.forEach((p, k) => p.classList.toggle('active', k === id));
+}
+
+function syncGrid(){
+  const wanted = prefs.ids.filter(k => !prefs.hidden[k] && passFilter(k));
+
+  panels.forEach((p, k) => {
+    if(!wanted.includes(k)){ p.remove(); panels.delete(k); }
+  });
+
+  wanted.forEach((id, i) => {
+    let p = panels.get(id);
+    if(!p){ p = buildPanel(id); panels.set(id, p); grid.appendChild(p); }
+    p.style.order = String(i);
+    if(!p.querySelector('iframe').getAttribute('src')) resolveEmbed(id);
+  });
+
+  grid.className = 'grid ' + prefs.grid;
+  el('emptyState').classList.toggle('visible', wanted.length === 0);
+  el('tileCount').textContent = wanted.length + (wanted.length === 1 ? ' tile' : ' tiles');
+  setHealth();
+}
+
+function passFilter(id){
+  if(prefs.filter === 'all') return true;
+  const m = matches.get(id);
+  return !!m && m.category === prefs.filter;
+}
+
+function hideKey(id){
+  prefs.hidden[id] = true;
+  savePrefs();
+  syncGrid();
+  toast('hidden');
+}
+
+/* ============================ modal ============================ */
+function renderModal(){
+  const list = el('sourcesList');
+  const q = (el('srcSearch').value || '').toLowerCase().trim();
+  const rows = [...matches.values()]
+    .filter(m => !q || (m.title + ' ' + m.category).toLowerCase().includes(q))
+    .sort((a, b) => (b.live - a.live) || a.title.localeCompare(b.title));
+
+  if(!rows.length){
+    list.innerHTML = '<div class="src-row"><span class="src-name">No matches.</span></div>';
+    return;
+  }
+
+  let out = '';
+  let group = '';
+  for(const m of rows){
+    const head = m.live ? 'Live now' : (m.category || 'Scheduled');
+    if(head !== group){ group = head; out += `<div class="src-group">${escapeHtml(head)}</div>`; }
+    const on = prefs.ids.includes(m.id);
+    const bad = panels.get(m.id) && panels.get(m.id).classList.contains('ended');
+    out += `<div class="src-row">
+      <span class="src-name">${escapeHtml(m.title)}</span>
+      <span class="src-meta${bad ? ' bad' : ''}">${escapeHtml(m.category || (m.live ? 'live' : 'soon'))}</span>
+      <span class="src-actions">
+        <button class="mini-btn" data-toggle="${m.id}">${on ? 'remove' : 'add'}</button>
+        <button class="mini-btn${prefs.fav[m.id] ? ' fav-on' : ''}" data-fav="${m.id}">&#9733;</button>
+      </span></div>`;
+  }
+  list.innerHTML = out;
+
+  list.querySelectorAll('[data-toggle]').forEach(b => b.addEventListener('click', () => {
+    toggleKey(b.dataset.toggle);
+  }));
+  list.querySelectorAll('[data-fav]').forEach(b => b.addEventListener('click', () => {
+    prefs.fav[b.dataset.fav] = !prefs.fav[b.dataset.fav];
+    savePrefs();
+    renderModal();
+  }));
+}
+
+function toggleKey(id){
+  if(prefs.ids.includes(id)){
+    prefs.ids = prefs.ids.filter(k => k !== id);
+    delete prefs.hidden[id];
+  }else{
+    if(prefs.ids.length >= MAX_TILES){ toast('tile limit ' + MAX_TILES); return; }
+    prefs.ids.push(id);
+    delete prefs.hidden[id];
+  }
+  savePrefs();
+  renderModal();
+  syncGrid();
+}
+
+function renderFilterOptions(){
+  const sel = el('catFilter');
+  const cats = [...new Set([...matches.values()].map(m => m.category).filter(Boolean))].sort();
+  sel.innerHTML = '<option value="all">all categories</option>' +
+    cats.map(c => `<option value="${escapeAttr(c)}">${escapeHtml(c)}</option>`).join('');
+  sel.value = prefs.filter;
+}
+
+/* ============================ health / notice / toast ============================ */
+function setHealth(msg, level){
+  const h = el('health');
+  h.className = 'health' + (level ? ' ' + level : '');
+  const live = [...matches.values()].filter(m => m.live).length;
+  el('healthText').textContent = msg || `${live} live · ${panels.size} tiles`;
+}
+
+let noticeCopy = '';
+function showNotice(title, body){
+  noticeCopy = title + '\n' + body;
+  el('noticeTitle').textContent = title;
+  el('noticeBody').textContent = body;
+  el('notice').classList.add('visible');
+}
+el('noticeClose').addEventListener('click', () => el('notice').classList.remove('visible'));
+el('noticeCopy').addEventListener('click', () => {
+  navigator.clipboard.writeText(noticeCopy).then(() => toast('copied'));
+});
+
+let toastTimer;
+function toast(msg){
+  const t = el('toast');
+  t.textContent = msg;
+  t.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('visible'), 1600);
+}
+
+/* ============================ lightbox ============================ */
+function openLightbox(id){
+  const rec = matches.get(id);
+  el('lightboxTitle').textContent = rec ? rec.title : id;
+  el('lightboxFrame').src = WATCH_URL(id);
+  el('lightbox').classList.add('active');
+}
+function closeLightbox(){
+  el('lightbox').classList.remove('active');
+  el('lightboxFrame').src = 'about:blank';
+}
+
+/* ============================ escaping ============================ */
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+const escapeAttr = escapeHtml;
+
+/* ============================ ui wiring ============================ */
+el('refreshBtn').addEventListener('click', async () => {
+  tokens.clear();
+  toast('refreshing ' + prefs.ids.length);
+  await resolveMany(prefs.ids.filter(k => !prefs.hidden[k]), true);
+  setHealth();
+});
+
+el('sourcesBtn').addEventListener('click', () => {
+  renderModal();
+  el('streamsModal').classList.add('active');
+  el('srcSearch').focus();
+  loadList();
+});
+el('modalClose').addEventListener('click', () => el('streamsModal').classList.remove('active'));
+el('srcSearch').addEventListener('input', renderModal);
+
+el('addLiveBtn').addEventListener('click', () => {
+  prefs.auto = true;
+  autoFill();
+  syncGrid();
+  renderModal();
+  toast('added live');
+});
+el('clearBtn').addEventListener('click', () => {
+  prefs.ids = [];
+  prefs.hidden = {};
+  savePrefs();
+  syncGrid();
+  renderModal();
+});
+el('exportBtn').addEventListener('click', () => {
+  const data = prefs.ids.map(id => {
+    const m = matches.get(id) || {};
+    return { id, title: m.title || id, category: m.category || '', url: WATCH_URL(id) };
+  });
+  navigator.clipboard.writeText(JSON.stringify(data, null, 2))
+    .then(() => toast('selection copied — paste into streams.json'));
+});
+
+el('labelsBtn').addEventListener('click', () => toggleLabels());
+function toggleLabels(){
+  prefs.labels = !prefs.labels;
+  document.body.classList.toggle('labels-on', prefs.labels);
+  el('labelsBtn').classList.toggle('on', prefs.labels);
+  savePrefs();
+}
+
+document.querySelectorAll('.grid-size-btn').forEach(b => b.addEventListener('click', () => {
+  prefs.grid = b.dataset.size;
+  savePrefs();
+  markGridButtons();
+  syncGrid();
+}));
+function markGridButtons(){
+  document.querySelectorAll('.grid-size-btn').forEach(b =>
+    b.classList.toggle('active', b.dataset.size === prefs.grid));
+}
+
+el('catFilter').addEventListener('change', e => {
+  prefs.filter = e.target.value;
+  savePrefs();
+  syncGrid();
+});
+
+el('helpBtn').addEventListener('click', () => el('shortcutsHelp').classList.toggle('visible'));
+
+el('footerToggle').addEventListener('click', () => {
+  prefs.chrome = !prefs.chrome;
+  el('footer').classList.toggle('hidden', !prefs.chrome);
+  el('footerToggle').textContent = prefs.chrome ? '^' : 'v';
+  savePrefs();
+});
+
+el('lightboxClose').addEventListener('click', closeLightbox);
+
+/* ============================ keyboard ============================ */
+document.addEventListener('keydown', e => {
+  const tag = (e.target.tagName || '').toUpperCase();
+  if(['INPUT','TEXTAREA','SELECT'].includes(tag)) return;
+  const mod = e.ctrlKey || e.metaKey;
+
+  if(mod && e.key.toLowerCase() === 's'){ e.preventDefault(); el('footerToggle').click(); return; }
+  if(mod) return;
+
+  const keys = prefs.ids.filter(k => !prefs.hidden[k] && passFilter(k));
+
+  switch(e.key){
+    case 'Escape':
+      if(el('lightbox').classList.contains('active')) return closeLightbox();
+      if(el('streamsModal').classList.contains('active')) return el('streamsModal').classList.remove('active');
+      el('shortcutsHelp').classList.remove('visible');
+      break;
+    case '?': el('shortcutsHelp').classList.toggle('visible'); break;
+    case 'l': toggleLabels(); break;
+    case 'a': el('addLiveBtn').click(); break;
+    case 'h': if(activeKey) hideKey(activeKey); break;
+    case 'f': if(activeKey) openLightbox(activeKey); break;
+    case 'r':
+      if(activeKey){ tokens.delete(activeKey); resolveEmbed(activeKey, true); }
+      break;
+    case ' ':
+      if(activeKey){
+        e.preventDefault();
+        const p = panels.get(activeKey);
+        if(p) p.classList.toggle('playing');
+      }
+      break;
+    case 'ArrowRight': case 'ArrowDown': case 'ArrowLeft': case 'ArrowUp': {
+      e.preventDefault();
+      if(!keys.length) break;
+      const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').length || 1;
+      const delta = (e.key === 'ArrowRight') ? 1 : (e.key === 'ArrowLeft') ? -1 :
+                    (e.key === 'ArrowDown') ? cols : -cols;
+      const cur = Math.max(0, keys.indexOf(activeKey));
+      const next = Math.min(keys.length - 1, Math.max(0, cur + delta));
+      setActive(keys[next]);
+      const p = panels.get(keys[next]);
+      if(p) p.scrollIntoView({ block:'nearest', behavior:'smooth' });
+      break;
+    }
+    default:
+      if(/^[1-9]$/.test(e.key)){
+        const id = keys[Number(e.key) - 1];
+        if(id){ setActive(id); const p = panels.get(id); if(p) p.scrollIntoView({ block:'center' }); }
+      }
+  }
+});
+
+/* ============================ loops ============================ */
+setInterval(() => { if(!document.hidden) loadList(); }, LIST_TTL);
+
+setInterval(() => {
+  if(document.hidden) return;
+  const stale = prefs.ids.filter(id => !prefs.hidden[id] &&
+    (!tokens.get(id) || Date.now() - tokens.get(id).ts > TOKEN_TTL));
+  if(stale.length) resolveMany(stale, true);
+}, 60 * 1000);
+
+window.addEventListener('focus', () => loadList());
+
+/* ============================ boot ============================ */
+function boot(){
+  document.body.classList.toggle('labels-on', prefs.labels);
+  el('labelsBtn').classList.toggle('on', prefs.labels);
+  el('catFilter').value = prefs.filter;
+  markGridButtons();
+  if(prefs.chrome) el('footer').classList.add('hidden');
+
+  syncGrid();
+  loadSeeds();
+  loadList();
+}
+boot();
+</script>
+</body>
+</html>
